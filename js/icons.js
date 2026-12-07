@@ -35,6 +35,7 @@ const P = {
   size: '<path d="M21 3l-7 7M3 21l7-7M14 3h7v7M10 21H3v-7"/>',
   folder: '<path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/>',
   library: '<path d="M4 19.5A2.5 2.5 0 016.5 17H20V3H6.5A2.5 2.5 0 004 5.5z"/><path d="M8 7h8M8 11h6"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" class="f"/>',
   spark: '<path d="M13 2L3 14h9l-1 8 10-12h-9z"/>',
 };
 

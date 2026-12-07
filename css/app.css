@@ -196,3 +196,15 @@ textarea.txt:focus { outline: none; border-color: var(--accent); }
 .menu button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px; border-radius: 10px; text-align: left; }
 .menu button:active { background: var(--line); }
 .menu button.danger { color: var(--danger); }
+
+.spin { display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid rgba(255,255,255,0.35); border-top-color: #fff; animation: spin 0.8s linear infinite; vertical-align: middle; }
+.spin.dark { border-color: rgba(0,0,0,0.25); border-top-color: #1a1400; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.nowbar { position: sticky; top: 50px; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #2a2f3b; border-radius: 14px; padding: 8px 8px 8px 14px; margin-bottom: 10px; box-shadow: 0 6px 16px rgba(0,0,0,0.4); }
+.nowbar[hidden] { display: none; }
+.nb-txt { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; min-width: 0; }
+.nb-txt .ic { width: 18px; height: 18px; color: var(--accent); }
+.nb-stop { display: flex; align-items: center; gap: 6px; background: #fff; color: #111; font-weight: 700; padding: 8px 14px; border-radius: 999px; flex: none; }
+.nb-stop .ic { width: 16px; height: 16px; }
+.trk.loading .nm span, .trk.playing .nm span { color: var(--accent); }
+.trk.playing { border-color: rgba(255,200,61,0.5); }

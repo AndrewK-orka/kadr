@@ -1,3 +1,4 @@
+import { db } from './db.js';
 // Built-in music library. Tracks are synthesized on the phone (Web Audio), so there are
 // no audio files to download and no licensing questions.
 
@@ -30,18 +31,45 @@ function rng(seed) {
   return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
 }
 
-const cache = new Map();
+const cache = new Map(); // id -> Promise<AudioBuffer>
 const SR = 44100;
+const BARS = 8; // the track loops, so 8 bars is enough and renders twice as fast
+const CACHE_VER = 2;
 
-export function trackLength(tr, bars = 16) {
+export function isTrackReady(id) { return cache.has(id) && cache.get(id).done; }
+
+export function trackLength(tr, bars = BARS) {
   return (bars * 4 * 60) / tr.bpm;
 }
 
-export async function renderTrack(id) {
+// Renders a track once; later calls (and later visits, via IndexedDB) are instant.
+export function renderTrack(id) {
   if (cache.has(id)) return cache.get(id);
+  const pr = loadCached(id).then((b) => b || synth(id).then((buf) => { saveCached(id, buf); return buf; }));
+  pr.then(() => { pr.done = true; }, () => cache.delete(id));
+  cache.set(id, pr);
+  return pr;
+}
+
+async function loadCached(id) {
+  try {
+    const rec = await db.get('media', `track:${id}:v${CACHE_VER}`);
+    if (!rec) return null;
+    const buf = new AudioBuffer({ numberOfChannels: rec.ch.length, length: rec.ch[0].length, sampleRate: rec.sr });
+    rec.ch.forEach((d, i) => buf.copyToChannel(d, i));
+    return buf;
+  } catch (e) { return null; }
+}
+
+function saveCached(id, buf) {
+  const ch = [...Array(buf.numberOfChannels)].map((_, i) => buf.getChannelData(i).slice());
+  db.put('media', { id: `track:${id}:v${CACHE_VER}`, type: 'trackcache', sr: buf.sampleRate, ch }).catch(() => {});
+}
+
+async function synth(id) {
   const tr = TRACKS.find((t) => t.id === id);
   if (!tr) throw new Error('track not found');
-  const bars = 16;
+  const bars = BARS;
   const beat = 60 / tr.bpm;
   const len = trackLength(tr, bars);
   const ctx = new OfflineAudioContext(2, Math.ceil(len * SR), SR);
@@ -162,7 +190,7 @@ export async function renderTrack(id) {
       }
     }
     // drums (skip first bar for a gentle intro on most tracks)
-    const intro = bar === 0 && tr.drums !== 'four';
+    const intro = false;
     for (let s = 0; s < 16; s++) {
       const t = barT + s * step + (s % 2 ? swing : 0);
       switch (tr.drums) {
@@ -197,9 +225,7 @@ export async function renderTrack(id) {
       }
     }
   }
-  const buf = await ctx.startRendering();
-  cache.set(id, buf);
-  return buf;
+  return ctx.startRendering();
 }
 
 // AudioBuffer -> WAV Blob (for <audio> preview playback).

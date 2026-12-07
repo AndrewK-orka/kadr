@@ -3,7 +3,7 @@ import { ASPECTS, newProject, newClip, layout, activeAt, srcTimeAt, overlayActiv
 import { importFile, thumbUrls, getMedia, deleteMediaIfUnused } from './media.js';
 import { Player } from './player.js';
 import { FILTERS, TRANSITIONS, FONTS, TEXT_ANIMS, filterCss, overlayBox } from './render.js';
-import { TRACKS, renderTrack, wavBlob, trackLength } from './music.js';
+import { TRACKS, renderTrack, wavBlob, trackLength, isTrackReady } from './music.js';
 import { exportVideo, exportSupported } from './export.js';
 import { icon } from './icons.js';
 
@@ -271,7 +271,7 @@ class Editor {
     this.build();
     this.player = new Player(this.canvas, {
       onTime: (T) => { this.updateTime(); if (this.player.playing) this.scrollTo(T); },
-      onEnd: () => this.updatePlayBtn(),
+      onEnd: () => { this.updatePlayBtn(); if (this.onEndHook) this.onEndHook(); },
     });
     const draw = this.player.draw.bind(this.player);
     this.player.draw = () => { draw(); this.updateSelBox(); };
@@ -818,6 +818,7 @@ class Editor {
       add('text', 'Текст', () => this.textSheet(null));
       add('sticker', 'Стікер', () => this.stickerSheet(null));
       add('music', 'Музика', () => this.musicSheet());
+      if (this.p.clips.some((c) => c.type === 'video')) add('volume', 'Звук відео', () => this.videoSoundSheet());
       add('filter', 'Фільтр', () => { const it = activeAt(this.lay, this.player.T); if (it) this.filterSheet(it.a.clip.id); else toast('Спершу додайте кліп'); });
       add('aspect', 'Формат', () => this.formatSheet());
       add('scissors', 'Розрізати', () => this.split());
@@ -1105,34 +1106,93 @@ class Editor {
     });
   }
 
+  // Original sound of the video clips (all at once). Used in its own sheet and in the music sheet.
+  videoSoundRows(b) {
+    const vids = this.p.clips.filter((c) => c.type === 'video');
+    if (!vids.length) return;
+    const avg = vids.reduce((a, c) => a + c.volume, 0) / vids.length;
+    const sl = slider('Звук із відео (оригінальний)', { min: 0, max: 200, step: 5, value: Math.round(avg * 100), fmt: (v) => (v ? v + '%' : 'Вимкнено'), onInput: (v) => this.mutate((p) => p.clips.forEach((c) => { if (c.type === 'video') c.volume = v / 100; }), 'allvol') });
+    b.appendChild(sl);
+    const row = h('<div class="chips"></div>');
+    [[0, 'Вимкнути'], [0.3, 'Тихо'], [1, 'Як знято']].forEach(([v, name]) => {
+      const c = h(`<button class="chip">${name}</button>`);
+      c.onclick = () => { this.mutate((p) => p.clips.forEach((q) => { if (q.type === 'video') q.volume = v; })); sl.set(Math.round(v * 100)); };
+      row.appendChild(c);
+    });
+    b.appendChild(row);
+    b.appendChild(h('<div class="note">Діє на всі відеокліпи. Для одного кліпу: торкніться його на таймлайні → «Звук».</div>'));
+  }
+
+  videoSoundSheet() {
+    if (!this.p.clips.some((c) => c.type === 'video')) return toast('У проєкті немає відео зі звуком');
+    sheet('Звук відео', (b) => this.videoSoundRows(b));
+  }
+
   musicSheet() {
     if (this.player.playing) this.togglePlay();
     const audio = new Audio();
-    let playingId = null;
-    const stopPrev = () => { audio.pause(); playingId = null; document.querySelectorAll('.trk .pl').forEach((x) => { x.innerHTML = icon('play'); }); };
+    audio.loop = true;
+    const pv = { id: null, closed: false }; // preview state
+    let nowBar, list;
+    const trackRow = (id) => list && list.querySelector(`[data-id="${id}"]`);
+    const paint = (state) => {
+      // state: null | {id, loading}
+      list && list.querySelectorAll('.trk').forEach((r) => {
+        const t = TRACKS.find((x) => x.id === r.dataset.id);
+        const mine = state && state.id === t.id;
+        r.classList.toggle('loading', !!(mine && state.loading));
+        r.classList.toggle('playing', !!(mine && !state.loading));
+        $('.pl', r).innerHTML = mine ? (state.loading ? '<span class="spin"></span>' : icon('pause')) : icon('play');
+        $('.nm span', r).textContent = mine && state.loading ? 'Створюємо мелодію… кілька секунд' : mine ? 'Грає — торкніться ⏸, щоб зупинити' : `${t.mood} · ${t.bpm} BPM`;
+      });
+      if (!nowBar) return;
+      if (!state) { nowBar.hidden = true; return; }
+      const t = TRACKS.find((x) => x.id === state.id);
+      nowBar.hidden = false;
+      $('.nb-txt', nowBar).innerHTML = state.loading ? `<span class="spin"></span>Створюємо «${esc(t.name)}»…` : `${icon('volume')}Грає: «${esc(t.name)}»`;
+    };
+    const stop = () => { audio.pause(); pv.id = null; paint(null); };
+    const preview = async (t) => {
+      if (pv.id === t.id) return stop();
+      stop();
+      pv.id = t.id;
+      paint({ id: t.id, loading: !isTrackReady(t.id) });
+      const buf = await renderTrack(t.id);
+      if (pv.closed || pv.id !== t.id) return; // closed or switched while it was being created
+      audio.src = URL.createObjectURL(wavBlob(buf));
+      audio.play().catch(() => {});
+      paint({ id: t.id, loading: false });
+    };
     sheet('Музика', (b) => {
+      nowBar = h(`<div class="nowbar" hidden><span class="nb-txt"></span><button class="nb-stop">${icon('stop')}Стоп</button></div>`);
+      $('.nb-stop', nowBar).onclick = stop;
+      b.appendChild(nowBar);
       const m = this.p.music;
       if (m) {
         const name = m.source === 'builtin' ? TRACKS.find((t) => t.id === m.trackId)?.name : m.name;
         b.appendChild(h(`<div class="trk on"><div class="cov" style="background:var(--music-bar)">${icon('music')}</div><div class="nm"><b>${esc(name || 'Музика')}</b><span>Звучить у вашому відео</span></div></div>`));
+        const listen = h(`<button class="btn">${icon('play')}Прослухати разом з відео</button>`);
+        const updListen = () => { listen.innerHTML = this.player.playing ? `${icon('pause')}Зупинити` : `${icon('play')}Прослухати разом з відео`; };
+        listen.onclick = () => { stop(); if (!this.player.playing && this.player.T >= this.lay.total - 0.1) this.seek(0); this.togglePlay(); updListen(); };
+        this.onEndHook = updListen;
+        b.appendChild(listen);
         const set = (fn, key) => this.mutate((p) => fn(p.music), key);
         b.appendChild(slider('Гучність музики', { min: 0, max: 100, value: Math.round(m.volume * 100), fmt: (v) => v + '%', onInput: (v) => set((x) => { x.volume = v / 100; }, 'mv') }));
-        const avgVol = this.p.clips.filter((c) => c.type === 'video').reduce((a, c, _, arr) => a + c.volume / arr.length, 0);
-        if (this.p.clips.some((c) => c.type === 'video')) {
-          b.appendChild(slider('Звук із відео (усі кліпи)', { min: 0, max: 100, value: Math.round(Math.min(1, avgVol) * 100), fmt: (v) => (v ? v + '%' : 'Вимкнено'), onInput: (v) => this.mutate((p) => p.clips.forEach((c) => { c.volume = v / 100; }), 'allvol') }));
-        }
-        const len = m.duration || 60;
-        b.appendChild(slider('Почати трек з', { min: 0, max: Math.max(1, Math.floor(len - 1)), step: 0.5, value: m.offset || 0, fmt: (v) => fmtTime(v), onInput: (v) => set((x) => { x.offset = v; }, 'moff') }));
+        this.videoSoundRows(b);
+        const len = m.duration || 30;
+        b.appendChild(slider('Почати трек з', { min: 0, max: Math.max(1, Math.floor(len - 1)), step: 0.5, value: Math.min(m.offset || 0, len - 1), fmt: (v) => fmtTime(v), onInput: (v) => set((x) => { x.offset = v; }, 'moff') }));
         b.appendChild(toggleRow('Плавна поява', !!m.fadeIn, (v) => set((x) => { x.fadeIn = v; })));
         b.appendChild(toggleRow('Плавне згасання в кінці', !!m.fadeOut, (v) => set((x) => { x.fadeOut = v; })));
         const del = h(`<button class="btn danger">${icon('trash')}Прибрати музику</button>`);
         del.onclick = () => { this.mutate((p) => { p.music = null; }); closeSheet(); toast('Музику прибрано'); };
         b.appendChild(del);
         b.appendChild(h('<div class="section-title">Замінити на іншу</div>'));
+      } else {
+        this.videoSoundRows(b);
       }
-      const pick = h(`<button class="btn primary">${icon('folder')}Вибрати з телефону</button>`);
+      const pick = h(`<button class="btn primary">${icon('folder')}Вибрати пісню з телефону</button>`);
       pick.onclick = () => filePicker('audio/*', false, async (files) => {
-        stopPrev();
+        stop();
         const pm = progressModal('Відкриваємо пісню'); pm.hideCancel(); pm.set(0.5, files[0].name);
         try {
           const rec = await importFile(files[0]);
@@ -1143,33 +1203,31 @@ class Editor {
       });
       b.appendChild(pick);
       b.appendChild(h('<div class="section-title">Вбудована бібліотека</div>'));
-      const list = h('<div class="track-list"></div>');
+      b.appendChild(h('<div class="note">▶ — прослухати, «Додати» — поставити у відео. Першого разу мелодія створюється кілька секунд.</div>'));
+      list = h('<div class="track-list"></div>');
       TRACKS.forEach((t) => {
         const on = m && m.source === 'builtin' && m.trackId === t.id;
-        const row = h(`<div class="trk ${on ? 'on' : ''}"><button class="pl" aria-label="Прослухати">${icon('play')}</button><div class="nm"><b>${esc(t.name)}</b><span>${esc(t.mood)} · ${t.bpm} BPM</span></div><button class="use">${on ? 'Обрано' : 'Додати'}</button></div>`);
+        const row = h(`<div class="trk ${on ? 'on' : ''}" data-id="${t.id}"><button class="pl" aria-label="Прослухати">${icon('play')}</button><div class="nm"><b>${esc(t.name)}</b><span></span></div><button class="use">${on ? 'Обрано' : 'Додати'}</button></div>`);
         $('.pl', row).style.background = t.color;
-        $('.pl', row).onclick = async () => {
-          if (playingId === t.id) return stopPrev();
-          stopPrev();
-          playingId = t.id;
-          $('.pl', row).innerHTML = '…';
-          const buf = await renderTrack(t.id);
-          if (playingId !== t.id) return;
-          audio.src = URL.createObjectURL(wavBlob(buf));
-          audio.play();
-          $('.pl', row).innerHTML = icon('pause');
-        };
+        $('.pl', row).onclick = () => preview(t);
         $('.use', row).onclick = async () => {
-          stopPrev();
-          $('.use', row).textContent = '…';
+          if (on) return;
+          stop();
+          const use = $('.use', row);
+          if (!isTrackReady(t.id)) {
+            use.innerHTML = '<span class="spin dark"></span>';
+            paint({ id: t.id, loading: true });
+          }
           await renderTrack(t.id);
+          if (pv.closed) return;
           this.setMusic({ source: 'builtin', trackId: t.id, duration: trackLength(t) });
         };
         list.appendChild(row);
       });
       b.appendChild(list);
-      b.appendChild(h('<div class="note">Мелодії бібліотеки створюються прямо на телефоні — їх можна вільно використовувати.</div>'));
-    }, { onClose: () => { audio.pause(); } });
+      paint(null);
+      b.appendChild(h('<div class="note">Мелодії створюються прямо на телефоні — їх можна вільно використовувати.</div>'));
+    }, { onClose: () => { this.onEndHook = null; pv.closed = true; audio.pause(); audio.removeAttribute('src'); if (this.player.playing) this.togglePlay(); } });
   }
 
   setMusic(m) {
