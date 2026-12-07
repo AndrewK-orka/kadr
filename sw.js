@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION on every deploy.
-const VERSION = 'kadr-v2';
+const VERSION = 'kadr-v3';
 const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
   'js/app.js', 'js/db.js', 'js/model.js', 'js/media.js', 'js/player.js', 'js/render.js', 'js/music.js', 'js/export.js', 'js/demux.js', 'js/icons.js',
   'vendor/mp4-muxer.mjs', 'vendor/mp4box.all.mjs', 'vendor/styp-BbiO7KT1.mjs', 'vendor/rolldown-runtime-CNh9ExCG.mjs'];

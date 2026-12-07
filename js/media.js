@@ -135,6 +135,7 @@ export async function deleteMediaIfUnused(ids, projects) {
   for (const p of projects) {
     p.clips.forEach((c) => used.add(c.mediaId));
     if (p.music && p.music.mediaId) used.add(p.music.mediaId);
+    (p.overlays || []).forEach((o) => { if (o.mediaId) used.add(o.mediaId); });
   }
   for (const id of ids) {
     if (!used.has(id)) {

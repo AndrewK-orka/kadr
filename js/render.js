@@ -56,6 +56,9 @@ export const TEXT_ANIMS = [
   { id: 'pop', name: 'Стрибок' },
   { id: 'slide', name: 'Знизу' },
   { id: 'type', name: 'Друк' },
+  { id: 'zoom', name: 'Наліт' },
+  { id: 'spin', name: 'Оберт' },
+  { id: 'drop', name: 'Падіння' },
 ];
 
 const ease = (x) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
@@ -176,16 +179,53 @@ function drawTransition(ctx, act, T, W, H, getSource, bg) {
   }
 }
 
-// ---- text & stickers ----
+// ---- text, stickers and picture overlays ----
+export const TEXT_STYLES = [
+  { id: 'shadow', name: 'Тінь' },
+  { id: 'outline', name: 'Контур' },
+  { id: 'box', name: 'Плашка' },
+  { id: 'neon', name: 'Неон' },
+  { id: '3d', name: 'Об’ємний' },
+  { id: 'sticker', name: 'Наліпка' },
+  { id: 'plain', name: 'Простий' },
+];
+
+export const TEXT_EFFECTS = [
+  { id: 'none', name: 'Без' },
+  { id: 'pulse', name: 'Пульс' },
+  { id: 'wave', name: 'Хвиля' },
+  { id: 'rainbow', name: 'Веселка' },
+  { id: 'shake', name: 'Тремтіння' },
+  { id: 'float', name: 'Гойдання' },
+  { id: 'blink', name: 'Мерехтіння' },
+];
+
+export const IMAGE_SHAPES = [
+  { id: 'rect', name: 'Як є' },
+  { id: 'round', name: 'Заокруглена' },
+  { id: 'circle', name: 'Коло' },
+];
+
 export function overlayFont(o, scale) {
   const size = Math.round(o.size * scale);
   if (o.kind === 'sticker') return `${size}px "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
   return (FONT_BY_ID[o.font] || FONTS[0]).css.replace('{s}', size);
 }
 
+function imageDims(o, scale) {
+  const w = o.size * scale;
+  if (o.shape === 'circle') return { w, h: w };
+  return { w, h: w * (o.ar || 1) };
+}
+
 // Returns the box of an overlay in canvas pixels (for hit testing / dragging).
 export function overlayBox(ctx, o, W, H) {
   const scale = Math.min(W, H) / 100;
+  if (o.kind === 'image') {
+    const { w, h } = imageDims(o, scale);
+    const pad = scale * 1.5;
+    return { x: o.x * W - w / 2 - pad, y: o.y * H - h / 2 - pad, w: w + pad * 2, h: h + pad * 2 };
+  }
   ctx.save();
   ctx.font = overlayFont(o, scale);
   const lines = String(o.text || ' ').split('\n');
@@ -197,18 +237,25 @@ export function overlayBox(ctx, o, W, H) {
   return { x: o.x * W - w / 2 - pad, y: o.y * H - h / 2 - pad, w: w + pad * 2, h: h + pad * 2 };
 }
 
-function drawOverlay(ctx, o, T, W, H) {
+const hueColor = (h) => `hsl(${((h % 360) + 360) % 360}, 95%, 62%)`;
+
+function drawOverlay(ctx, o, T, W, H, opts, effT = T) {
   const scale = Math.min(W, H) / 100;
   const local = T - o.start;
+  const eLocal = effT - o.start;
   const inDur = Math.min(0.45, o.dur / 3);
   const outK = Math.min(1, Math.max(0, (o.start + o.dur - T) / Math.min(0.3, o.dur / 4)));
-  let alpha = 1, s = 1, dy = 0, text = String(o.text || '');
+  let alpha = 1, s = 1, dy = 0, dx = 0, rot = o.rot || 0, text = String(o.text || '');
   const kIn = local / inDur;
   switch (o.anim) {
     case 'fade': alpha = ease(kIn) * outK; break;
     case 'pop': s = local < inDur ? Math.max(0.01, easeBack(kIn)) : 1; alpha = Math.min(1, kIn * 3) * outK; break;
     case 'slide': dy = (1 - ease(kIn)) * H * 0.08; alpha = ease(kIn) * outK; break;
+    case 'zoom': s = 1 + 1.5 * (1 - ease(kIn)); alpha = ease(kIn) * outK; break;
+    case 'spin': rot += (1 - ease(kIn)) * -180; s = Math.max(0.01, ease(kIn)); alpha = outK; break;
+    case 'drop': dy = -(1 - easeBack(Math.min(1, kIn))) * H * 0.25; alpha = Math.min(1, kIn * 2) * outK; break;
     case 'type': {
+      if (o.kind !== 'text') { alpha = ease(kIn) * outK; break; }
       const n = Math.floor(Math.min(1, local / Math.min(o.dur * 0.6, 0.06 * text.length + 0.1)) * text.length);
       text = text.slice(0, n);
       alpha = outK;
@@ -216,12 +263,25 @@ function drawOverlay(ctx, o, T, W, H) {
     }
     default: break;
   }
+  // continuous effects
+  const fx = o.effect || 'none';
+  if (fx === 'pulse') s *= 1 + 0.07 * Math.sin(eLocal * Math.PI * 2 * 1.4);
+  if (fx === 'shake') { dx += Math.sin(eLocal * 53) * scale * 0.6; dy += Math.cos(eLocal * 47) * scale * 0.5; rot += Math.sin(eLocal * 31) * 2; }
+  if (fx === 'float') { dy += Math.sin(eLocal * Math.PI * 2 * 0.5) * scale * 1.5; rot += Math.sin(eLocal * Math.PI * 2 * 0.35) * 4; }
+  if (fx === 'blink') alpha *= 0.55 + 0.45 * (0.5 + 0.5 * Math.cos(eLocal * Math.PI * 2 * 1.2));
   if (alpha <= 0.001) return;
   ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate(o.x * W, o.y * H + dy);
-  if (o.rot) ctx.rotate((o.rot * Math.PI) / 180);
+  ctx.globalAlpha = alpha * (o.opacity == null ? 1 : o.opacity);
+  ctx.translate(o.x * W + dx, o.y * H + dy);
+  if (rot) ctx.rotate((rot * Math.PI) / 180);
   ctx.scale(s, s);
+
+  if (o.kind === 'image') {
+    drawImageOverlay(ctx, o, scale, opts);
+    ctx.restore();
+    return;
+  }
+
   ctx.font = overlayFont(o, scale);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -230,7 +290,8 @@ function drawOverlay(ctx, o, T, W, H) {
   const size = o.size * scale;
   const lh = size * 1.2;
   const top = -((fullLines.length - 1) * lh) / 2;
-  if (o.kind === 'text' && o.style === 'box') {
+  const style = o.kind === 'text' ? o.style : 'sticker-emoji';
+  if (style === 'box') {
     const pad = size * 0.3;
     fullLines.forEach((l, i) => {
       const shown = lines[i] || '';
@@ -241,27 +302,98 @@ function drawOverlay(ctx, o, T, W, H) {
       ctx.fill();
     });
   }
+  const perChar = o.kind === 'text' && (fx === 'wave' || fx === 'rainbow');
+  // draws one line, optionally letter by letter (wave / rainbow)
+  const paintLine = (l, y, paint) => {
+    if (!perChar) { paint(l, 0, y, null); return; }
+    const chars = [...l];
+    const total = ctx.measureText(l).width;
+    let x = -total / 2;
+    ctx.textAlign = 'left';
+    chars.forEach((ch, i) => {
+      const cw = ctx.measureText(ch).width;
+      const yy = fx === 'wave' ? y + Math.sin(eLocal * 6 - i * 0.55) * size * 0.14 : y;
+      paint(ch, x, yy, fx === 'rainbow' ? hueColor(eLocal * 120 + i * 28) : null);
+      x += cw;
+    });
+    ctx.textAlign = 'center';
+  };
+  const color = o.color || '#fff';
   lines.forEach((l, i) => {
     const y = top + i * lh;
-    if (o.kind === 'text') {
-      if (o.style === 'outline') {
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = Math.max(2, size * 0.16);
-        ctx.strokeStyle = o.strokeColor || '#000';
-        ctx.strokeText(l, 0, y);
-      } else if (o.style !== 'box') {
-        ctx.shadowColor = 'rgba(0,0,0,0.55)';
-        ctx.shadowBlur = size * 0.18;
-        ctx.shadowOffsetY = size * 0.04;
+    paintLine(l, y, (t, x, yy, col) => {
+      const fill = col || color;
+      ctx.shadowColor = 'transparent';
+      switch (style) {
+        case 'outline':
+          ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(2, size * 0.16); ctx.strokeStyle = o.strokeColor || '#000';
+          ctx.strokeText(t, x, yy);
+          break;
+        case 'neon':
+          ctx.shadowColor = fill; ctx.shadowBlur = size * 0.5;
+          ctx.fillStyle = fill; ctx.fillText(t, x, yy);
+          ctx.shadowBlur = size * 0.2; ctx.fillText(t, x, yy);
+          ctx.shadowColor = 'transparent';
+          ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillText(t, x, yy);
+          return;
+        case '3d': {
+          const depth = Math.max(3, Math.round(size * 0.09));
+          ctx.fillStyle = o.strokeColor || 'rgba(0,0,0,0.75)';
+          for (let k = depth; k > 0; k--) ctx.fillText(t, x + k * 0.8, yy + k);
+          break;
+        }
+        case 'sticker':
+          ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(4, size * 0.32); ctx.strokeStyle = '#fff';
+          ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = size * 0.15; ctx.shadowOffsetY = size * 0.05;
+          ctx.strokeText(t, x, yy);
+          ctx.shadowColor = 'transparent';
+          break;
+        case 'box':
+        case 'plain':
+        case 'sticker-emoji':
+          break;
+        default: // shadow
+          ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = size * 0.18; ctx.shadowOffsetY = size * 0.04;
       }
-      ctx.fillStyle = o.color || '#fff';
-    } else {
-      ctx.fillStyle = '#000';
-    }
-    ctx.fillText(l, 0, y);
-    ctx.shadowColor = 'transparent';
+      ctx.fillStyle = style === 'sticker-emoji' ? '#000' : fill;
+      ctx.fillText(t, x, yy);
+      ctx.shadowColor = 'transparent';
+    });
   });
   ctx.restore();
+}
+
+function drawImageOverlay(ctx, o, scale, opts) {
+  const img = opts.getImage && opts.getImage(o.mediaId);
+  const { w, h } = imageDims(o, scale);
+  const path = () => {
+    if (o.shape === 'circle') { ctx.beginPath(); ctx.arc(0, 0, w / 2, 0, Math.PI * 2); ctx.closePath(); }
+    else roundRect(ctx, -w / 2, -h / 2, w, h, o.shape === 'round' ? Math.min(w, h) * 0.12 : 0.01);
+  };
+  if (o.shadow !== false) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = scale * 4; ctx.shadowOffsetY = scale * 1.2;
+    path(); ctx.fillStyle = '#000'; ctx.fill();
+    ctx.restore();
+  }
+  ctx.save();
+  path();
+  ctx.clip();
+  if (img) {
+    // cover-crop the picture into the frame
+    const k = Math.max(w / img.width, h / img.height);
+    const dw = img.width * k, dh = img.height * k;
+    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+  } else {
+    ctx.fillStyle = '#333'; ctx.fillRect(-w / 2, -h / 2, w, h);
+  }
+  ctx.restore();
+  if (o.border && o.border !== 'none') {
+    path();
+    ctx.lineWidth = Math.max(2, w * 0.035);
+    ctx.strokeStyle = o.border;
+    ctx.stroke();
+  }
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -286,8 +418,8 @@ export function renderFrame(ctx, W, H, project, lay, T, getSource, opts = {}) {
   }
   for (const o of project.overlays) {
     if (opts.hideOverlay === o.id) continue;
-    if (opts.forceOverlay === o.id) drawOverlay(ctx, o, o.start + o.dur * 0.65, W, H); // being edited: show fully
-    else if (overlayActive(o, T)) drawOverlay(ctx, o, T, W, H);
+    if (opts.forceOverlay === o.id) drawOverlay(ctx, o, o.start + o.dur * 0.65, W, H, opts, opts.now != null ? o.start + opts.now : o.start + o.dur * 0.65); // being edited: show fully, effects keep moving
+    else if (overlayActive(o, T)) drawOverlay(ctx, o, T, W, H, opts);
   }
   ctx.restore();
 }

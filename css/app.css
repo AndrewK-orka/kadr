@@ -83,7 +83,10 @@ input, textarea { font: inherit; }
 .clip .tiles { display: flex; height: 100%; pointer-events: none; }
 .clip .tiles div { flex: none; height: 100%; background: center/cover no-repeat; border-right: 1px solid rgba(0,0,0,0.25); }
 .clip .badge { position: absolute; left: 4px; bottom: 4px; background: rgba(0,0,0,0.6); font-size: 10px; padding: 1px 5px; border-radius: 6px; pointer-events: none; display: flex; gap: 4px; align-items: center; }
-.clip.sel { outline-color: var(--accent); z-index: 5; overflow: visible; }
+.clip.sel { outline-color: var(--accent); z-index: 5; overflow: visible; touch-action: none; cursor: grab; }
+.clip.dragging { z-index: 30; opacity: 0.85; box-shadow: 0 10px 24px rgba(0,0,0,0.6); transition: none; cursor: grabbing; }
+.clip.dragging .handle { display: none; }
+.drop-marker { position: absolute; top: -6px; bottom: -6px; width: 4px; margin-left: -2px; border-radius: 2px; background: var(--accent); z-index: 29; box-shadow: 0 0 10px var(--accent); pointer-events: none; }
 .handle { position: absolute; top: -2px; bottom: -2px; width: 22px; background: var(--accent); display: none; place-items: center; touch-action: none; z-index: 6; color: var(--accent-ink); }
 .handle.l { left: -12px; border-radius: 8px 0 0 8px; }
 .handle.r { right: -12px; border-radius: 0 8px 8px 0; }
@@ -98,6 +101,7 @@ input, textarea { font: inherit; }
 .bar.text { background: var(--text-bar); }
 .bar.sticker { background: var(--sticker-bar); }
 .bar.music { background: var(--music-bar); }
+.bar.image { background: #2f7de1; }
 .bar .ic { width: 14px; height: 14px; }
 .bar.sel { outline-color: #fff; touch-action: none; z-index: 5; overflow: visible; }
 .bar.sel::after { content: ''; position: absolute; right: -2px; top: 4px; bottom: 4px; width: 8px; border-radius: 4px; background: #fff; }
@@ -208,3 +212,11 @@ textarea.txt:focus { outline: none; border-color: var(--accent); }
 .nb-stop .ic { width: 16px; height: 16px; }
 .trk.loading .nm span, .trk.playing .nm span { color: var(--accent); }
 .trk.playing { border-color: rgba(255,200,61,0.5); }
+
+.opt { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 14px; border-radius: 16px; background: var(--panel2); margin-bottom: 10px; }
+.opt .oi { width: 44px; height: 44px; border-radius: 12px; background: rgba(255,255,255,0.08); display: grid; place-items: center; flex: none; }
+.opt b { display: block; font-size: 16px; }
+.opt small { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+.opt.primary { background: var(--accent); color: var(--accent-ink); }
+.opt.primary small { color: rgba(26,20,0,0.7); }
+.opt.primary .oi { background: rgba(0,0,0,0.1); }

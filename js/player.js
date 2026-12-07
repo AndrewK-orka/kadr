@@ -17,7 +17,7 @@ export class Player {
     this.audio = new Audio();
     this.audio.preload = 'auto';
     this.musicKey = null;
-    this.opts = {};
+    this.opts = { getImage: (id) => this.bitmaps.get(id) };
     this.raf = null;
     this.drawQueued = false;
   }
@@ -68,6 +68,12 @@ export class Player {
         this.videos.delete(id);
       }
     }
+    for (const o of this.project.overlays) {
+      if (o.kind === 'image' && !this.bitmaps.has(o.mediaId)) {
+        this.bitmaps.set(o.mediaId, null);
+        imageBitmap(o.mediaId).then((b) => { this.bitmaps.set(o.mediaId, b); this.requestDraw(); }).catch(() => {});
+      }
+    }
     for (const it of this.lay.items) {
       const c = it.clip;
       if (c.type === 'image') {
@@ -112,6 +118,19 @@ export class Player {
     if (!this.lay) return;
     const { width: W, height: H } = this.canvas;
     renderFrame(this.ctx, W, H, this.project, this.lay, this.T, (it) => this.source(it), this.opts);
+  }
+
+  // While a text/sticker is being edited, keep redrawing so its effect is visible.
+  editLoop(on) {
+    cancelAnimationFrame(this.editRaf);
+    this.opts.now = null;
+    if (!on) { this.requestDraw(); return; }
+    const t0 = performance.now();
+    const tick = () => {
+      if (!this.playing) { this.opts.now = ((performance.now() - t0) / 1000) % 600; this.draw(); }
+      this.editRaf = requestAnimationFrame(tick);
+    };
+    this.editRaf = requestAnimationFrame(tick);
   }
 
   requestDraw() {

@@ -155,6 +155,8 @@ export async function exportVideo(project, { res = 1080, fps = 30, onProgress, s
     sources.set(c.id, s);
   }
 
+  const overlayImages = new Map();
+  for (const o of project.overlays) if (o.kind === 'image' && !overlayImages.has(o.mediaId)) overlayImages.set(o.mediaId, await imageBitmap(o.mediaId));
   const canvas = new OffscreenCanvas(W, H);
   const ctx = canvas.getContext('2d', { alpha: false });
   const nFrames = Math.max(1, Math.round(lay.total * fps));
@@ -172,7 +174,7 @@ export async function exportVideo(project, { res = 1080, fps = 30, onProgress, s
         if (s.image) frames.set(it.clip.id, { img: s.image, w: s.image.width, h: s.image.height, rot: 0 });
         else frames.set(it.clip.id, await s.frameAt(srcTimeAt(it, T)));
       }
-      renderFrame(ctx, W, H, project, lay, T, (it) => frames.get(it.clip.id));
+      renderFrame(ctx, W, H, project, lay, T, (it) => frames.get(it.clip.id), { getImage: (id) => overlayImages.get(id) });
       const vf = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
       venc.encode(vf, { keyFrame: i % (fps * 2) === 0 });
       vf.close();

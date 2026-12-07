@@ -2,7 +2,7 @@ import { db, requestPersist } from './db.js';
 import { ASPECTS, newProject, newClip, layout, activeAt, srcTimeAt, overlayActive, fmtTime, uid, clone, clipDuration } from './model.js';
 import { importFile, thumbUrls, getMedia, deleteMediaIfUnused } from './media.js';
 import { Player } from './player.js';
-import { FILTERS, TRANSITIONS, FONTS, TEXT_ANIMS, filterCss, overlayBox } from './render.js';
+import { FILTERS, TRANSITIONS, FONTS, TEXT_ANIMS, TEXT_STYLES, TEXT_EFFECTS, IMAGE_SHAPES, filterCss, overlayBox } from './render.js';
 import { TRACKS, renderTrack, wavBlob, trackLength, isTrackReady } from './music.js';
 import { exportVideo, exportSupported } from './export.js';
 import { icon } from './icons.js';
@@ -170,7 +170,7 @@ async function showHome() {
         { icon: 'trash', label: 'Видалити', danger: true, run: async () => {
           if (!(await modal({ title: 'Видалити проєкт?', text: `«${p.name}» буде видалено з телефону. Відео в галереї не зачіпаються.`, ok: 'Видалити', danger: true }))) return;
           await db.del('projects', p.id);
-          const ids = [...p.clips.map((c) => c.mediaId), p.music && p.music.mediaId].filter(Boolean);
+          const ids = [...p.clips.map((c) => c.mediaId), ...(p.overlays || []).map((o) => o.mediaId), p.music && p.music.mediaId].filter(Boolean);
           await deleteMediaIfUnused(ids, await db.all('projects'));
           showHome();
         } },
@@ -486,7 +486,7 @@ class Editor {
         let rot = start.rot + ((ang - start.ang) * 180) / Math.PI;
         rot = ((rot + 540) % 360) - 180;
         if (Math.abs(rot) < 4) rot = 0;
-        this.mutate((p) => { const o = p.overlays.find((q) => q.id === start.id); o.size = Math.max(3, Math.min(80, (start.size * d) / start.dist)); o.rot = rot; }, 'pinch:' + start.id + start.t);
+        this.mutate((p) => { const o = p.overlays.find((q) => q.id === start.id); o.size = Math.max(3, Math.min(100, (start.size * d) / start.dist)); o.rot = rot; }, 'pinch:' + start.id + start.t);
       }
     });
     const up = (e) => {
@@ -563,7 +563,8 @@ class Editor {
       let el = this.clipEls.get(c.id);
       if (!el) {
         el = h(`<div class="clip"><div class="tiles"></div><div class="badge"></div><div class="handle l"></div><div class="handle r"></div></div>`);
-        el.onclick = (e) => { if (!e.target.classList.contains('handle')) this.select(this.sel && this.sel.id === c.id ? null : { kind: 'clip', id: c.id }); };
+        el.onclick = (e) => { if (this.clipDragged || e.target.classList.contains('handle')) return; this.select(this.sel && this.sel.id === c.id ? null : { kind: 'clip', id: c.id }); };
+        this.bindClipDrag(el, c.id);
         this.bindTrim($('.handle.l', el), c.id, 'l');
         this.bindTrim($('.handle.r', el), c.id, 'r');
         this.clipEls.set(c.id, el);
@@ -596,7 +597,7 @@ class Editor {
     });
     const add = h(`<button class="add-clip" aria-label="Додати медіа">${icon('plus')}</button>`);
     add.style.left = X(lay.total) + 10 + 'px';
-    add.onclick = (e) => { e.stopPropagation(); this.addMedia(true); };
+    add.onclick = (e) => { e.stopPropagation(); this.addMedia('end'); };
     this.track.appendChild(add);
 
     // overlay lanes
@@ -628,7 +629,7 @@ class Editor {
       el.style.left = X(o.start) + 'px';
       el.style.width = Math.max(18, o.dur * pps) + 'px';
       el.classList.toggle('sel', !!(this.sel && this.sel.id === o.id));
-      el.innerHTML = o.kind === 'text' ? `${icon('text')}${esc(o.text.split('\n')[0] || 'Текст')}` : esc(o.text);
+      el.innerHTML = o.kind === 'text' ? `${icon('text')}${esc(o.text.split('\n')[0] || 'Текст')}` : o.kind === 'image' ? `${icon('image')}Фото` : esc(o.text);
     }
     for (const [id, el] of this.barEls) if (!seenB.has(id)) { el.remove(); this.barEls.delete(id); }
     const firstLane = this.lanes.children[0];
@@ -678,6 +679,78 @@ class Editor {
       html += `<div style="width:${tileW}px;background-image:url(${urls[idx]})"></div>`;
     }
     $('.tiles', el).innerHTML = html;
+  }
+
+  // Drag a selected clip along the track to put it anywhere in the sequence.
+  bindClipDrag(el, clipId) {
+    let st = null;
+    const sc = this.scroller;
+    const marker = () => this.dropMarker || (this.dropMarker = h('<div class="drop-marker"></div>'));
+    const others = () => this.lay.items.filter((it) => it.clip.id !== clipId);
+    const target = () => {
+      // time position of the dragged clip's centre
+      const it = this.lay.items.find((i) => i.clip.id === clipId);
+      const dx = st.lastX - st.x + (sc.scrollLeft - st.scroll);
+      const centre = it.start + it.dur / 2 + dx / this.pps;
+      const os = others();
+      let k = os.findIndex((o) => centre < o.start + o.dur / 2);
+      if (k === -1) k = os.length;
+      const gapT = k === 0 ? (os[0] ? os[0].start : 0) : os[k - 1].end;
+      return { k, gapT, dx };
+    };
+    const update = () => {
+      const { gapT, dx } = target();
+      el.style.transform = `translateX(${dx}px) translateY(-6px)`;
+      const m = marker();
+      if (m.parentNode !== this.track) this.track.appendChild(m);
+      m.style.left = (sc.clientWidth / 2) + gapT * this.pps + 'px';
+    };
+    const autoscroll = () => {
+      if (!st) return;
+      const r = sc.getBoundingClientRect();
+      const edge = 48;
+      let v = 0;
+      if (st.lastX < r.left + edge) v = -Math.ceil((r.left + edge - st.lastX) / 4);
+      else if (st.lastX > r.right - edge) v = Math.ceil((st.lastX - (r.right - edge)) / 4);
+      if (v && st.moved) { sc.scrollLeft += v; update(); }
+      st.raf = requestAnimationFrame(autoscroll);
+    };
+    el.addEventListener('pointerdown', (e) => {
+      if (!el.classList.contains('sel') || e.target.classList.contains('handle')) return;
+      el.setPointerCapture(e.pointerId);
+      if (this.player.playing) this.togglePlay();
+      st = { x: e.clientX, lastX: e.clientX, scroll: sc.scrollLeft, moved: false };
+      st.raf = requestAnimationFrame(autoscroll);
+      this.clipDragged = false;
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!st) return;
+      st.lastX = e.clientX;
+      if (!st.moved && Math.abs(e.clientX - st.x) > 8) { st.moved = true; el.classList.add('dragging'); }
+      if (st.moved) update();
+    });
+    const end = (commit) => {
+      if (!st) return;
+      cancelAnimationFrame(st.raf);
+      const moved = st.moved;
+      const t = moved ? target() : null;
+      st = null;
+      el.classList.remove('dragging');
+      el.style.transform = '';
+      if (this.dropMarker) this.dropMarker.remove();
+      if (!moved) return;
+      this.clipDragged = true;
+      setTimeout(() => { this.clipDragged = false; }, 0);
+      const from = this.p.clips.findIndex((c) => c.id === clipId);
+      if (commit && t.k !== from) {
+        this.mutate((p) => { const [c] = p.clips.splice(from, 1); p.clips.splice(t.k, 0, c); });
+        toast('Кліп переміщено');
+      } else this.renderTimeline();
+      const it = this.lay.items.find((i) => i.clip.id === clipId);
+      this.seek(it.start + 0.01);
+    };
+    el.addEventListener('pointerup', () => end(true));
+    el.addEventListener('pointercancel', () => end(false));
   }
 
   bindTrim(handle, clipId, side) {
@@ -759,6 +832,10 @@ class Editor {
 
   select(sel, seekTo = true) {
     this.sel = sel;
+    if (sel && sel.kind === 'clip' && this.p.clips.length > 1 && (+localStorage.getItem('kadr.dragHint') || 0) < 3) {
+      localStorage.setItem('kadr.dragHint', (+localStorage.getItem('kadr.dragHint') || 0) + 1);
+      toast('Тягніть кліп пальцем, щоб перемістити');
+    }
     if (sel && sel.kind === 'overlay' && seekTo) {
       const o = this.overlay(sel.id);
       const vis = o && o.start + Math.min(0.6, o.dur / 2);
@@ -808,14 +885,16 @@ class Editor {
       add('back', 'Готово', () => this.select(null), 'back');
       sep();
       if (o.kind === 'text') add('edit', 'Змінити', () => this.textSheet(o.id));
-      else add('sticker', 'Замінити', () => this.stickerSheet(o.id));
-      add('size', 'Розмір', () => this.sizeSheet(o.id));
+      else if (o.kind === 'sticker') add('sticker', 'Замінити', () => this.stickerSheet(o.id));
+      else add('image', 'Вигляд', () => this.imageStyleSheet(o.id));
+      add('size', o.kind === 'text' ? 'Розмір' : 'Розмір, ефекти', () => this.sizeSheet(o.id));
       add('clock', 'Час', () => this.timingSheet(o.id));
       add('copy', 'Копія', () => this.mutate((p) => { const n = { ...clone(o), id: uid(), y: Math.min(0.9, o.y + 0.08) }; p.overlays.push(n); this.sel = { kind: 'overlay', id: n.id }; }));
       add('trash', 'Видалити', () => { this.mutate((p) => { p.overlays = p.overlays.filter((q) => q.id !== o.id); }); this.select(null); }, 'danger');
     } else {
-      add('plus', 'Медіа', () => this.addMedia(false));
+      add('plus', 'Медіа', () => this.mediaSheet());
       add('text', 'Текст', () => this.textSheet(null));
+      add('image', 'Фото поверх', () => this.addImageOverlay());
       add('sticker', 'Стікер', () => this.stickerSheet(null));
       add('music', 'Музика', () => this.musicSheet());
       if (this.p.clips.some((c) => c.type === 'video')) add('volume', 'Звук відео', () => this.videoSoundSheet());
@@ -826,27 +905,95 @@ class Editor {
   }
 
   // ------------------------------------------------ clip operations
-  insertIndex() {
-    const act = activeAt(this.lay, this.player.T);
-    if (!act || this.player.T >= this.lay.total - 0.05) return this.p.clips.length;
-    const it = act.a;
-    return this.player.T < it.start + it.dur / 2 ? it.index : it.index + 1;
+  // Where new media goes in the sequence. If the white line is inside a clip, that clip is split there.
+  insertPlan() {
+    const T = this.player.T;
+    const act = activeAt(this.lay, T);
+    if (!act || T >= this.lay.total - 0.05) return { index: this.p.clips.length, split: null };
+    const it = act.b ? (act.p > 0.5 ? act.b : act.a) : act.a;
+    const local = T - it.start;
+    if (local < 0.3) return { index: it.index, split: null };
+    if (it.dur - local < 0.3) return { index: it.index + 1, split: null };
+    return { index: it.index + 1, split: { it, T } };
   }
 
-  addMedia(atEnd) {
+  splitClipIn(p, it, T) {
+    const orig = p.clips.find((q) => q.id === it.clip.id);
+    const local = T - it.start;
+    const second = clone(orig);
+    second.id = uid();
+    if (orig.type === 'image') { second.in = 0; second.out = orig.out - local; orig.out = local; }
+    else { const s = srcTimeAt(it, T); second.in = s; orig.out = s; }
+    second.transition = clone(orig.transition);
+    orig.transition = { type: 'none', dur: orig.transition.dur };
+    p.clips.splice(p.clips.indexOf(orig) + 1, 0, second);
+    return second;
+  }
+
+  mediaSheet() {
+    if (this.player.playing) this.togglePlay();
+    const plan = this.insertPlan();
+    const where = !this.p.clips.length ? 'Стане першим кліпом.'
+      : plan.split ? `Кліп розріжеться на білій лінії (${fmtTime(this.player.T, true)}), нове стане між частинами.`
+      : plan.index >= this.p.clips.length ? 'Додасться в кінець ролика.' : 'Стане на місці білої лінії, між кліпами.';
+    sheet('Додати', (b, s) => {
+      const opt = (ic, title, sub, fn, primary) => {
+        const el = h(`<button class="opt ${primary ? 'primary' : ''}"><span class="oi">${icon(ic)}</span><span><b>${esc(title)}</b><small>${esc(sub)}</small></span></button>`);
+        el.onclick = () => { s.close(); fn(); };
+        b.appendChild(el);
+      };
+      opt('film', 'Вставити в ролик тут', where, () => this.addMedia('here'), true);
+      if (this.p.clips.length) opt('image', 'Накласти фото поверх відео', 'Як текст: можна рухати, збільшувати, зробити колом', () => this.addImageOverlay());
+      if (this.p.clips.length) opt('right', 'Додати в кінець', 'Після останнього кліпу', () => this.addMedia('end'));
+      b.appendChild(h('<div class="note">Порада: щоб вставити в середину, спершу поставте білу лінію в потрібне місце, прокручуючи таймлайн.</div>'));
+    });
+  }
+
+  addMedia(mode) {
     filePicker('video/*,image/*', true, async (files) => {
       if (this.player.playing) this.togglePlay();
-      const idx = atEnd ? this.p.clips.length : this.insertIndex();
       const snapshot = JSON.stringify(this.p);
+      let idx = this.p.clips.length;
+      let didSplit = false;
+      if (mode === 'here') {
+        const plan = this.insertPlan();
+        idx = plan.index;
+        if (plan.split) { this.splitClipIn(this.p, plan.split.it, plan.split.T); didSplit = true; }
+      }
       const ok = await importInto(this.p, files, idx);
-      if (!ok) return;
+      if (!ok) { if (didSplit) { this.p = JSON.parse(snapshot); this.refresh(); } return; }
       this.hist.push(snapshot); this.fut = [];
       this.p.updated = Date.now();
+      this.sel = null;
       this.refresh();
       this.saveNow();
       const it = this.lay.items[idx];
-      if (it) this.seek(it.start);
-      toast(files.length > 1 ? 'Файли додано' : 'Додано');
+      if (it) this.seek(it.start + 0.01);
+      toast(didSplit ? 'Вставлено в середину кліпу' : files.length > 1 ? 'Файли додано' : 'Додано');
+    });
+  }
+
+  addImageOverlay() {
+    if (!this.p.clips.length) return toast('Спершу додайте відео або фото в ролик');
+    if (this.player.playing) this.togglePlay();
+    filePicker('image/*', true, async (files) => {
+      const pm = progressModal('Додаємо фото'); pm.hideCancel();
+      const made = [];
+      for (let i = 0; i < files.length; i++) {
+        pm.set(i / files.length, `Фото ${i + 1} з ${files.length}`);
+        try {
+          const m = await importFile(files[i]);
+          if (m.type !== 'image') { toast('Поверх можна класти тільки фото'); continue; }
+          const n = this.newOverlay('image', '');
+          Object.assign(n, { mediaId: m.id, ar: m.height / m.width, size: 55, x: 0.5 + made.length * 0.06, y: 0.45 + made.length * 0.06, shape: 'round', border: 'none', shadow: true, opacity: 1, anim: 'pop', effect: 'none' });
+          made.push(n);
+        } catch (e) { toast(e.message || 'Не вдалося відкрити фото'); }
+      }
+      pm.close();
+      if (!made.length) return;
+      this.mutate((p) => { p.overlays.push(...made); this.sel = { kind: 'overlay', id: made[made.length - 1].id }; });
+      this.select(this.sel);
+      toast('Тягніть фото пальцем, двома — збільшуйте');
     });
   }
 
@@ -1035,7 +1182,7 @@ class Editor {
       this.renderTimeline(); this.renderToolbar();
     }
     this.player.opts.forceOverlay = id;
-    this.player.requestDraw();
+    this.player.editLoop(true);
     const set = (fn, key) => this.mutate((p) => fn(p.overlays.find((q) => q.id === id)), key);
     sheet('Текст', (b) => {
       const ta = h('<textarea class="txt" rows="2" placeholder="Напишіть текст…"></textarea>');
@@ -1047,13 +1194,15 @@ class Editor {
       b.appendChild(swatches('Колір', TEXT_COLORS, o.color, (v) => set((x) => { x.color = v; })));
       const boxRow = swatches('Колір плашки', BOX_COLORS, o.bgColor || BOX_COLORS[0], (v) => set((x) => { x.bgColor = v; }));
       boxRow.style.display = o.style === 'box' ? '' : 'none';
-      b.appendChild(chips('Стиль', [{ id: 'shadow', name: 'Тінь' }, { id: 'outline', name: 'Контур' }, { id: 'box', name: 'Плашка' }, { id: 'plain', name: 'Простий' }], o.style, (v) => { set((x) => { x.style = v; }); boxRow.style.display = v === 'box' ? '' : 'none'; }));
+      b.appendChild(chips('Стиль', TEXT_STYLES, o.style, (v) => { set((x) => { x.style = v; }); boxRow.style.display = v === 'box' ? '' : 'none'; }, { scroll: true }));
       b.appendChild(boxRow);
+      b.appendChild(chips('Ефект (весь час)', TEXT_EFFECTS, o.effect || 'none', (v) => set((x) => { x.effect = v; }), { scroll: true }));
       b.appendChild(chips('Анімація появи', TEXT_ANIMS, o.anim, (v) => { set((x) => { x.anim = v; }); this.seek(this.overlay(id).start); this.togglePlay(); setTimeout(() => { if (this.player.playing) this.togglePlay(); this.player.opts.forceOverlay = id; }, 1200); }, { scroll: true }));
       b.appendChild(slider('Розмір', { min: 3, max: 30, step: 0.5, value: o.size, fmt: (v) => Math.round(v * 10) / 10, onInput: (v) => set((x) => { x.size = v; }, 'size:' + id) }));
       b.appendChild(h('<div class="note">Перетягуйте текст пальцем на відео, двома пальцями — збільшуйте та повертайте. Час показу — смуга на таймлайні.</div>'));
     }, { onClose: () => {
       this.player.opts.forceOverlay = null;
+      this.player.editLoop(false);
       const x = this.overlay(id);
       if (x && !x.text.trim()) { this.mutate((p) => { p.overlays = p.overlays.filter((q) => q.id !== id); }); this.select(null); }
       this.player.requestDraw();
@@ -1086,10 +1235,38 @@ class Editor {
   sizeSheet(id) {
     const o = this.overlay(id);
     this.player.opts.forceOverlay = id;
-    sheet('Розмір і поворот', (b) => {
-      b.appendChild(slider('Розмір', { min: 3, max: 80, step: 0.5, value: o.size, fmt: (v) => Math.round(v), onInput: (v) => this.mutate((p) => { p.overlays.find((q) => q.id === id).size = v; }, 'size:' + id) }));
-      b.appendChild(slider('Поворот', { min: -180, max: 180, value: o.rot || 0, fmt: (v) => v + '°', onInput: (v) => this.mutate((p) => { p.overlays.find((q) => q.id === id).rot = v; }, 'rot:' + id) }));
-      if (o.kind === 'sticker') b.appendChild(chips('Анімація появи', TEXT_ANIMS.filter((a) => a.id !== 'type'), o.anim, (v) => this.mutate((p) => { p.overlays.find((q) => q.id === id).anim = v; })));
+    this.player.editLoop(true);
+    const set = (fn, key) => this.mutate((p) => fn(p.overlays.find((q) => q.id === id)), key);
+    sheet(o.kind === 'text' ? 'Розмір і поворот' : 'Розмір і ефекти', (b) => {
+      b.appendChild(slider('Розмір', { min: 3, max: o.kind === 'image' ? 100 : 80, step: 0.5, value: o.size, fmt: (v) => Math.round(v), onInput: (v) => set((x) => { x.size = v; }, 'size:' + id) }));
+      b.appendChild(slider('Поворот', { min: -180, max: 180, value: Math.round(o.rot || 0), fmt: (v) => v + '°', onInput: (v) => set((x) => { x.rot = v; }, 'rot:' + id) }));
+      if (o.kind === 'image') b.appendChild(slider('Прозорість', { min: 10, max: 100, value: Math.round((o.opacity == null ? 1 : o.opacity) * 100), fmt: (v) => v + '%', onInput: (v) => set((x) => { x.opacity = v / 100; }, 'op:' + id) }));
+      if (o.kind !== 'text') {
+        b.appendChild(chips('Анімація появи', TEXT_ANIMS.filter((a) => a.id !== 'type'), o.anim, (v) => set((x) => { x.anim = v; }), { scroll: true }));
+        b.appendChild(chips('Ефект (весь час)', TEXT_EFFECTS.filter((e) => e.id !== 'wave' && e.id !== 'rainbow'), o.effect || 'none', (v) => set((x) => { x.effect = v; }), { scroll: true }));
+      }
+    }, { onClose: () => { this.player.opts.forceOverlay = null; this.player.editLoop(false); } });
+  }
+
+  imageStyleSheet(id) {
+    const o = this.overlay(id);
+    this.player.opts.forceOverlay = id;
+    this.player.requestDraw();
+    const set = (fn) => this.mutate((p) => fn(p.overlays.find((q) => q.id === id)));
+    sheet('Вигляд фото', (b) => {
+      b.appendChild(chips('Форма', IMAGE_SHAPES, o.shape || 'rect', (v) => set((x) => { x.shape = v; })));
+      b.appendChild(swatches('Рамка', ['none', '#ffffff', '#111111', '#ffc83d', '#ff5b5b', '#ff7ac6', '#3dc1ff', '#20d39a'], o.border || 'none', (v) => set((x) => { x.border = v; })));
+      b.lastChild.querySelector('.sw').style.background = 'linear-gradient(135deg, transparent 45%, #ff5b5b 45%, #ff5b5b 55%, transparent 55%), #2b2f3a';
+      b.appendChild(toggleRow('Тінь під фото', o.shadow !== false, (v) => set((x) => { x.shadow = v; })));
+      const rep = h(`<button class="btn">${icon('image')}Замінити фото</button>`);
+      rep.onclick = () => filePicker('image/*', false, async (files) => {
+        try {
+          const m = await importFile(files[0]);
+          if (m.type !== 'image') return toast('Це не фото');
+          set((x) => { x.mediaId = m.id; x.ar = m.height / m.width; });
+        } catch (e) { toast('Не вдалося відкрити фото'); }
+      });
+      b.appendChild(rep);
     }, { onClose: () => { this.player.opts.forceOverlay = null; this.player.requestDraw(); } });
   }
 
